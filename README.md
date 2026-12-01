@@ -26,7 +26,11 @@ When you type into the app running Claude, his eyes grow into big Apple-style em
 
 #### Winter mode
 
-Every year from **1 December to 19 January**, white pixel snow falls across the bar onto an uneven snowbank, and a little pixel Christmas tree with twinkling baubles stands on the right. To force it on or off:
+Every year from **1 December to 19 January**, white pixel snow falls across the bar onto an uneven snowbank, and a little pixel Christmas tree with twinkling baubles stands on the right.
+
+<img width="1085" alt="Winter mode on a real Touch Bar: pixel snow falling over the working mascot, a snowbank along the bottom and a Christmas tree on the right" src="docs/images/touchbar-winter.png" />
+
+To force it on or off:
 
 ```bash
 defaults write com.touchbarclaude.app winter -bool YES   # always on
@@ -94,7 +98,7 @@ While it's away it sleeps in the background, using about 0.1% CPU and no animati
 
 <img width="1085" height="30" alt="Done" src="https://github.com/user-attachments/assets/a2861c89-4eed-4410-bb4d-6cda91e292b5" />
 
-When Claude needs you, the bar jumps back to the Status page, whichever page you were on.
+When Claude needs you, the bar jumps back to the Status page, whichever page you were on, and the mascot calls a quiet little robot **"hey!"** every 5 seconds until you answer.
 
 <br>
 
@@ -141,7 +145,13 @@ Sessions you already had open in Terminal pick up the status line when you resta
 
 The first time you tap a command, macOS asks to let Touchbar Claude control your computer. Open **System Settings → Privacy & Security → Accessibility**, turn on **Touchbar Claude**, then tap the command again. It only ever types the command you tapped, and only once the app running Claude is in front.
 
-If you have an Apple Development certificate (any Xcode sign-in gives you one), the build is signed with it, so you only allow it once. Without one, macOS may ask again after each rebuild.
+If you have an Apple Development certificate (any Xcode sign-in gives you one), the build is signed with it, so you only allow it once. Without one, run this once to make a local self-signed certificate that the build uses instead, so macOS stops asking after each rebuild:
+
+```bash
+./make-signing-cert.sh
+```
+
+Remove it any time with `security delete-identity -c "Touchbar Claude Local"`.
 
 ### Already have a status line?
 
@@ -202,6 +212,8 @@ This removes the hooks, the status line, the login item and the app's files in `
 | `Sources/Commands.swift` | Slash command list and typing them into Claude |
 | `Sources/Stats.swift` | Plan usage, today's totals and the Stats page |
 | `Sources/Presence.swift` | Notices when the Claude app or Claude Code starts and quits |
+| `Resources/hey.wav` | The robot "hey!" played while Claude needs you |
+| `make-signing-cert.sh` | Makes a local signing certificate so the Accessibility permission survives rebuilds |
 
 <br>
 

@@ -66,6 +66,27 @@ final class StatusModel {
             if now < p.until { m = p.mood } else { preview = nil }
         }
         setMood(m)
+        callForYou(now)
+    }
+
+    // MARK: "Hey" while Claude needs you
+
+    static let heyEvery = 5.0
+    private var lastHey = -100.0
+    /// A bit-crushed, ring-modulated robot "hey!" (Resources/hey.wav).
+    private lazy var hey: NSSound? = {
+        guard let url = Bundle.main.url(forResource: "hey", withExtension: "wav"),
+              let s = NSSound(contentsOf: url, byReference: true) else { return nil }
+        s.volume = 0.4   // discreet
+        return s
+    }()
+
+    /// While a session waits on you, a quiet arcade "hey" every few seconds (not for previews).
+    private func callForYou(_ now: Double) {
+        guard mood == .waiting, preview == nil else { lastHey = -100; return }
+        guard now - lastHey >= Self.heyEvery, let hey, !hey.isPlaying else { return }
+        lastHey = now
+        if !hey.play() { NSLog("hey.wav didn't play (NSSound needs 16-bit PCM)") }
     }
 
     func startPreview(_ m: Mood) {
@@ -255,8 +276,15 @@ final class StatusModel {
 
     /// Watches keystrokes (only their timing, never which keys) to know when you're typing to Claude.
     /// macOS only delivers them with the Accessibility permission, which slash commands already use.
-    func watchTyping() {
+    func watchTyping(prompt: Bool = true) {
         guard keyMonitor == nil else { return }
+        // A global key monitor installed without the permission never receives anything, even
+        // after it's granted. So ask for it, and only install the monitor once it's really there.
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(opts) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.watchTyping(prompt: false) }
+            return
+        }
         keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, !e.modifierFlags.contains(.command) else { return }
             self.noteKey()

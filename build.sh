@@ -6,6 +6,8 @@ APP="build/Touchbar Claude.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 swiftc -O -o "$APP/Contents/MacOS/TouchbarClaude" Sources/*.swift -framework Cocoa
+mkdir -p "$APP/Contents/Resources"
+cp Resources/* "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,7 +26,11 @@ PLIST
 # Sign with a real identity when there is one (TOUCHBAR_SIGN_ID, else the first "Apple Development"
 # certificate), so macOS keeps the Accessibility permission (used to type slash commands) across
 # rebuilds. Ad-hoc signing changes identity every build, and the permission would need granting again.
+# Without one, the local self-signed "Touchbar Claude Local" (make-signing-cert.sh) does the same job.
 SIGN_ID="${TOUCHBAR_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}"
+if [ -z "$SIGN_ID" ] && security find-certificate -c "Touchbar Claude Local" >/dev/null 2>&1; then
+  SIGN_ID="Touchbar Claude Local"
+fi
 if [ -n "$SIGN_ID" ] && codesign --force --sign "$SIGN_ID" "$APP" >/dev/null 2>&1; then
   echo "Signed with $SIGN_ID"
 else
