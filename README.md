@@ -20,6 +20,17 @@ While Claude is idle or done, the mascot on the Status page is yours to play wit
 - **Slide your finger** along the bar and he walks after it. Swipe fast and he breaks into a sprint, with speed lines, dust and little lightning bolts crackling off his feet. Lift your finger and he walks back to his spot.
 - **Double tap** to jump to your Claude session (while Claude is busy, a single tap does that).
 
+| | |
+|---|---|
+| **Wave** | <img width="540" alt="The mascot waves" src="docs/images/play-wave.gif" /> |
+| **Jump** | <img width="540" alt="The mascot jumps" src="docs/images/play-jump.gif" /> |
+| **Spin** | <img width="540" alt="The mascot spins round" src="docs/images/play-spin.gif" /> |
+| **Heart** | <img width="540" alt="A little heart pops up above the mascot" src="docs/images/play-heart.gif" /> |
+| **Giggle** | <img width="540" alt="The mascot giggles" src="docs/images/play-giggle.gif" /> |
+| **Dizzy** | <img width="540" alt="Stars circle the dizzy mascot, then he stomps grumpily" src="docs/images/play-dizzy.gif" /> |
+| **Nap** | <img width="540" alt="The mascot naps with little z's floating up" src="docs/images/play-nap.gif" /> |
+| **Sprint** | <img width="540" alt="The mascot sprints along the bar with speed lines and dust, then runs back" src="docs/images/play-sprint.gif" /> |
+
 #### Emoji eyes while you type 👀
 
 When you type into the app running Claude, his eyes grow into big Apple-style emoji eyes that glance left and right, and shrink back a moment after you stop. Only the timing of key presses is used, never which keys. It needs the **Accessibility** permission (the same one slash commands use).
