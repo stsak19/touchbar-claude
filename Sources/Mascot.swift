@@ -8,12 +8,15 @@ import QuartzCore
 enum Mood: String { case idle, working, waiting, done }
 
 struct ArmPose { var dx: CGFloat = 0; var dy: CGFloat = 0; var rot: CGFloat = 0 }
-enum EyeStyle { case normal, focused, happy }
+enum EyeStyle { case normal, focused, happy, closed, dizzy, angry, hidden, emoji }
 
 struct Pose {
     var gx: CGFloat = 0, gy: CGFloat = 0
     var bodyDX: CGFloat = 0, bodyDY: CGFloat = 0, bodyRot: CGFloat = 0, bodySY: CGFloat = 1
+    var bodySX: CGFloat = 1       // squeezes body, arms and legs towards the middle (turning round)
     var eyeDX: CGFloat = 0, eyeDY: CGFloat = 0, blink: CGFloat = 1, eyes: EyeStyle = .normal
+    var eyeGrow: CGFloat = 0      // .emoji: 0 the usual small eyes ... 1 big round emoji eyes
+    var look: CGFloat = 0         // .emoji: where the pupils point, -1 left ... 1 right
     var lArm = ArmPose(), rArm = ArmPose()
     var legRot: [CGFloat] = [0, 0, 0, 0]
     var legSY: [CGFloat] = [1, 1, 1, 1]
@@ -29,6 +32,43 @@ struct Scene {
     var t: Double          // seconds since this mood started
     var title: String
     var subtitle: String
+    var play: Play? = nil  // a reaction to your taps, drawn instead of the mood's animation
+    var typing: Double = 0 // 0...1: you're typing in Claude's window (big emoji eyes)
+    var typingT: Double = 0 // seconds since this burst of typing started
+}
+
+// MARK: - Play (taps while Claude is idle or done)
+
+enum PlayKind {
+    case wave, jump, spin, heart, giggle   // one tap: a random one of these
+    case dizzy                             // three or more quick taps
+    case sleep, wake                       // naps after a while alone; a tap wakes him
+    case follow                            // walks after your finger as it slides along the bar
+
+    static let reactions: [PlayKind] = [.wave, .jump, .spin, .heart, .giggle]
+
+    /// nil: lasts until something ends it (a nap).
+    var duration: Double? {
+        switch self {
+        case .wave: return 1.5
+        case .jump: return 1.0
+        case .spin: return 1.1
+        case .heart: return 1.7
+        case .giggle: return 1.4
+        case .dizzy: return 2.6
+        case .sleep, .follow: return nil
+        case .wake: return 1.0
+        }
+    }
+}
+
+struct Play {
+    var kind: PlayKind
+    var t: Double          // seconds since it started
+    var x: CGFloat? = nil  // where he stands (his gx), when play moves him (following)
+    var walk: CGFloat = 0  // following: -1...1, how fast he's walking and which way
+    var run: CGFloat = 0   // following: 0...1, how much the walk has turned into a sprint
+    var phase: Double = 0  // following: stride phase (radians), sped up while running
 }
 
 // MARK: - Geometry & palette
@@ -80,6 +120,7 @@ private func seg(_ t: Double, _ a: Double, _ b: Double) -> Double { clamp01((t -
 private func power2Out(_ x: Double) -> Double { 1 - (1 - x) * (1 - x) }
 private func power2InOut(_ x: Double) -> Double { x < 0.5 ? 2 * x * x : 1 - pow(-2 * x + 2, 2) / 2 }
 private func power3In(_ x: Double) -> Double { x * x * x }
+private func backOut(_ x: Double) -> Double { let c = 1.9; return 1 + (c + 1) * pow(x - 1, 3) + c * pow(x - 1, 2) }
 private func lerp(_ a: Double, _ b: Double, _ k: Double) -> Double { a + (b - a) * k }
 private func rad(_ deg: CGFloat) -> CGFloat { deg * .pi / 180 }
 private func fmod(_ a: Double, _ b: Double) -> Double { let r = a.truncatingRemainder(dividingBy: b); return r < 0 ? r + b : r }
@@ -92,6 +133,8 @@ private struct LCG {
         s = s &* 6364136223846793005 &+ 1442695040888963407
         return Double((s >> 33) & 0xFFFFFF) / Double(0xFFFFFF)
     }
+    /// The first value from this seed (for one-off flicker).
+    var nextValue: Double { var r = self; return r.next() }
 }
 
 // MARK: - Poses per mood
@@ -233,6 +276,66 @@ private func workingPose(_ t: Double) -> Pose {
     return p
 }
 
+// Working alternates: a few hammer strikes on the wall, then a welding job. For the weld a
+// steel post drops in, the mask lands on his head, he pulls it down, welds a seam up the post
+// (bright flickering arc, spark spray, glowing bead cooling behind the torch), lifts the mask.
+private let hammerStrikes = 4
+private let hammerSpan = Double(hammerStrikes) * hammerPeriod
+private let weldSpan = 5.2
+private let workLoop = hammerSpan + weldSpan
+private let arcOn = 1.0, arcOff = 4.2               // the arc burns between these (weld time)
+private let seamBottom: CGFloat = 66, seamTop: CGFloat = 44, seamX: CGFloat = 127
+
+/// Splits working time into the hammer's own clock (held while welding, so the wall and the
+/// hammer pick up where they left off) and the time into the current weld, if welding.
+private func workClock(_ t: Double) -> (hammer: Double, weld: Double?) {
+    let cycle = (t / workLoop).rounded(.down)
+    let local = t - cycle * workLoop
+    if local < hammerSpan { return (cycle * hammerSpan + local, nil) }
+    return (cycle * hammerSpan + hammerSpan, local - hammerSpan)
+}
+
+/// Where the torch tip is (world space): climbing the seam while the arc burns.
+private func weldTip(_ w: Double) -> CGPoint {
+    let s = CGFloat(seg(w, arcOn, arcOff))
+    let jitter = w > arcOn && w < arcOff ? CGFloat(sin(w * 41)) * 0.6 : 0
+    return CGPoint(x: seamX + jitter, y: seamBottom - (seamBottom - seamTop) * s)
+}
+
+/// How far the mask is pulled down over his face: 0 flipped up ... 1 down.
+private func maskDown(_ w: Double) -> Double {
+    power2InOut(seg(w, 0.55, 0.8)) - power2InOut(seg(w, 4.5, 4.75))
+}
+
+private func weldPose(_ w: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, w)
+    // Crouch to the job, stand back up at the end (arm swings back to the hammer's rest).
+    let c = power2InOut(seg(w, 0, 0.35)) * (1 - power2InOut(seg(w, 4.9, 5.2)))
+    p.bodyDY = CGFloat(8 * c)
+    if w > arcOn && w < arcOff { p.bodyDX += CGFloat(sin(w * 31)) * 0.3 }   // steady hand, mostly
+    p.rArmReach = 11
+    // Aim the torch: rotate the arm towards the tip, then slide it so the nozzle lands exactly there.
+    let tip = weldTip(w)
+    let tx = tip.x - p.bodyDX, ty = tip.y - p.bodyDY
+    let o = CGPoint(x: 35, y: -0.5)                 // nozzle, from the shoulder pivot, in arm space
+    let ang = atan2(ty - G.rPivot.y, tx - G.rPivot.x) - atan2(o.y, o.x)
+    let rx = o.x * cos(ang) - o.y * sin(ang), ry = o.x * sin(ang) + o.y * cos(ang)
+    p.rArm.rot = CGFloat(lerp(95, Double(ang * 180 / .pi), c))
+    p.rArm.dx = (tx - G.rPivot.x - rx) * CGFloat(c)
+    p.rArm.dy = (ty - G.rPivot.y - ry) * CGFloat(c)
+    // Left hand goes up to the mask to pull it down, and again to flip it up.
+    let h = max(power2Out(seg(w, 0.35, 0.6)) * (1 - power2InOut(seg(w, 0.8, 1.0))),
+                power2Out(seg(w, 4.3, 4.5)) * (1 - power2InOut(seg(w, 4.75, 4.95))))
+    p.lArm.dx += CGFloat(9 * h)
+    p.lArm.dy -= CGFloat(30 * h)
+    // Eyes on the work: down at the post before the mask drops, and again after.
+    p.eyeDX = 3; p.eyeDY = CGFloat(2 * c)
+    blink(&p, w)
+    for i in 0..<4 { p.legRot[i] = 0 }
+    return p
+}
+
 private func waitingPose(_ t: Double) -> Pose {
     var p = Pose()
     breathe(&p, t)
@@ -357,6 +460,191 @@ private func flagCells(_ shape: FlagShape) -> [(Int, Int)] {
     return cells
 }
 
+// MARK: - Play poses (u = seconds since the reaction started)
+
+/// Wave: the right hand pops up beside his head and wags, body leaning into it.
+private func wavePose(_ u: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, u)
+    p.eyes = .happy
+    let up = power2Out(seg(u, 0, 0.18)) * (1 - power2InOut(seg(u, 1.25, 1.5)))
+    let wag = sin((u - 0.18) * 2 * .pi / 0.36) * seg(u, 0.12, 0.28) * (1 - seg(u, 1.05, 1.25))
+    p.rArm.dx = CGFloat(11 * up + 3 * wag)
+    p.rArm.dy = CGFloat(-30 * up)
+    p.rArm.rot = CGFloat(-18 * wag)
+    p.bodyRot = CGFloat(-2 * up + 1.5 * wag)
+    p.eyeDX = CGFloat(2 * up)
+    for i in 0..<4 { p.legRot[i] = p.bodyRot * 0.6 }
+    return p
+}
+
+/// Jump: crouch, spring up with both hands flung out, land with a squash.
+private func jumpPose(_ u: Double) -> Pose {
+    var p = Pose()
+    if u < 0.16 {
+        let c = power2Out(seg(u, 0, 0.16))
+        p.bodyDY = CGFloat(8 * c); p.lArm.dy = CGFloat(4 * c); p.rArm.dy = p.lArm.dy
+        p.eyeDY = CGFloat(2 * c)
+    } else if u < 0.7 {
+        let k = seg(u, 0.16, 0.7)
+        let h = k < 0.5 ? sineOut(k * 2) : 1 - power3In((k - 0.5) * 2)
+        p.gy = CGFloat(-9 * h)
+        p.bodySY = 1 + 0.05 * CGFloat(h)
+        p.eyes = .happy
+        p.lArm.dx = CGFloat(-5 * h); p.rArm.dx = CGFloat(5 * h)
+        p.lArm.dy = CGFloat(-6 * h); p.rArm.dy = p.lArm.dy
+        for i in 0..<4 { p.legLift[i] = CGFloat(3 * h) }
+    } else {
+        let k = seg(u, 0.7, 1.0)
+        let sq = sin(k * .pi) * (1 - k)
+        p.bodySY = 1 - 0.05 * CGFloat(sq)
+        p.bodyDY = CGFloat(3 * sq)
+        p.eyes = .happy
+    }
+    return p
+}
+
+/// Spin: a little hop while he turns all the way round (squeezed flat side-on, no eyes from behind).
+private func spinPose(_ u: Double) -> Pose {
+    var p = Pose()
+    let k = power2InOut(seg(u, 0.08, 0.92))
+    let a = k * 2 * .pi
+    p.bodySX = CGFloat(max(0.16, abs(cos(a))))
+    p.eyeDX = CGFloat(-6 * sin(a))
+    if cos(a) < 0 { p.eyes = .hidden }
+    if u > 0.92 { p.eyes = .happy }
+    let h = sin(k * .pi)
+    p.gy = CGFloat(-3 * h)
+    p.lArm.dy = CGFloat(-2 * h); p.rArm.dy = p.lArm.dy
+    for i in 0..<4 { p.legLift[i] = CGFloat(3 * h) }
+    return p
+}
+
+/// Heart: a bashful sway with happy eyes while a heart floats up (drawn by the renderer).
+private func heartPose(_ u: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, u)
+    p.eyes = .happy
+    let k = power2Out(seg(u, 0, 0.2)) * (1 - power2InOut(seg(u, 1.4, 1.7)))
+    lean(&p, 0.45 * sin(u * 2 * .pi / 0.85) * k)
+    p.lArm.dy -= CGFloat(3 * k); p.rArm.dy -= CGFloat(3 * k)
+    return p
+}
+
+/// Giggle: tickled, he doubles up and shakes, arms flapping.
+private func gigglePose(_ u: Double) -> Pose {
+    var p = Pose()
+    p.eyes = .happy
+    let k = seg(u, 0, 0.1) * (1 - seg(u, 1.2, 1.4))
+    let shake = sin(u * 2 * .pi * 6) * k * 0.5
+    p.bodyDX = CGFloat(2.5 * shake)
+    p.bodyRot = CGFloat(3 * shake)
+    p.bodySY = 1 - CGFloat(0.04 * abs(shake))
+    p.bodyDY = CGFloat(3 * k)
+    p.lArm.dx = CGFloat(-3 * k); p.rArm.dx = CGFloat(3 * k)
+    p.lArm.dy = CGFloat(-3 * shake); p.rArm.dy = CGFloat(3 * shake)
+    for i in 0..<4 { p.legRot[i] = p.bodyRot * 0.7 }
+    return p
+}
+
+private let dizzyFor = 1.6     // then a short grumpy stomp
+
+/// Dizzy: wobbling round in circles with X eyes, then a grumpy little stomp.
+private func dizzyPose(_ u: Double) -> Pose {
+    var p = Pose()
+    if u < dizzyFor {
+        let k = seg(u, 0, 0.15) * (1 - seg(u, dizzyFor - 0.2, dizzyFor))
+        let a = u * 2 * .pi * 1.6
+        p.eyes = .dizzy
+        p.bodyRot = CGFloat(3 * sin(a) * k)
+        p.bodyDX = CGFloat(1.5 * sin(a) * k)
+        p.bodyDY = CGFloat(1 * (1 + cos(a)) * k)
+        p.lArm.dy = CGFloat(3 * sin(a + 1) * k); p.rArm.dy = CGFloat(3 * sin(a + 2.5) * k)
+        for i in 0..<4 { p.legRot[i] = p.bodyRot * 0.8 }
+        return p
+    }
+    let v = u - dizzyFor
+    let puff = power2Out(seg(v, 0, 0.15))
+    p.eyes = .angry
+    p.bodySY = 1 + 0.04 * CGFloat(puff)
+    p.lArm.dx = CGFloat(-11 * puff); p.rArm.dx = CGFloat(11 * puff)   // hands on hips
+    p.lArm.dy = CGFloat(10 * puff); p.rArm.dy = p.lArm.dy
+    let stomp = v > 0.25 && v < 0.55 ? sin(seg(v, 0.25, 0.55) * .pi) : 0
+    p.legLift[2] = CGFloat(4 * stomp); p.legLift[3] = p.legLift[2]
+    p.bodyRot = CGFloat(-2 * stomp)
+    if v >= 0.55 && v < 0.68 { p.bodySY -= 0.06 }   // the stamp
+    return p
+}
+
+/// Nap: sinks into a crouch, eyes droop shut, then slow sleepy breathing.
+private func sleepPose(_ u: Double) -> Pose {
+    var p = Pose()
+    let k = power2InOut(seg(u, 0, 0.9))
+    let b = sin(u * 2 * .pi / 3.2) * seg(u, 0.9, 1.4)
+    let low = 9 * k
+    p.bodyDY = CGFloat(low)
+    p.legHipPivot = true
+    for i in 0..<4 { p.legLift[i] = CGFloat(low) }
+    p.bodySY = 1 + 0.03 * CGFloat(b)
+    p.lArm.dy = CGFloat(3 * k - b); p.rArm.dy = p.lArm.dy
+    p.eyeDY = CGFloat(2 * k)
+    if u < 0.9 { p.blink = CGFloat(1 - 0.85 * k) } else { p.eyes = .closed }
+    return p
+}
+
+/// Waking up: eyes snap open, a startled hop out of the crouch, then he stands.
+private func wakePose(_ u: Double) -> Pose {
+    var p = Pose()
+    let low = 9 * (1 - power2Out(seg(u, 0.12, 0.45)))
+    p.bodyDY = CGFloat(low)
+    p.legHipPivot = true
+    for i in 0..<4 { p.legLift[i] = CGFloat(low) }
+    if u < 0.12 { p.eyes = .closed; p.eyeDY = 2 }
+    else { p.eyeDY = CGFloat(-2 * (1 - seg(u, 0.5, 0.9))) }
+    if u >= 0.12 && u < 0.5 {
+        let h = sin(seg(u, 0.12, 0.5) * .pi)
+        p.gy = CGFloat(-4 * h)
+        p.lArm.dx = CGFloat(-5 * h); p.rArm.dx = CGFloat(5 * h)
+        p.lArm.dy = CGFloat(-3 * h); p.rArm.dy = p.lArm.dy
+    }
+    return p
+}
+
+/// Following your finger: the idle walk's crouched scuttle while moving (eyes leading the way);
+/// standing still, he looks up at your finger.
+/// Swipe fast and the scuttle turns into a sprint (`run` 0...1): leaning into it, legs swinging
+/// wide from the hip, arms pumping, bouncing off the ground between strides.
+private func followPose(_ t: Double, _ walk: CGFloat, run: CGFloat = 0, phase: Double? = nil) -> Pose {
+    var p = Pose()
+    let a = Double(min(1, abs(walk))), dir: CGFloat = walk < 0 ? -1 : 1
+    let r = Double(min(1, max(0, run)))
+    breathe(&p, t)
+    if a < 0.05 { blink(&p, t) }
+    p.eyeDY = CGFloat(-3 * (1 - a))
+    p.eyeDX = 4 * dir * CGFloat(a)
+    if r > 0.55 { p.eyes = .focused }
+    let low = 7 * a * (1 - 0.45 * r)
+    let phase = phase ?? t / 0.24 * 2 * .pi
+    p.legHipPivot = true
+    p.bodyDY = CGFloat(low + 1.5 * abs(sin(phase)) * a * (1 - r))
+    for i in 0..<4 {
+        let s = sin(phase + (i % 2 == 0 ? 0 : .pi))
+        let walkLift: CGFloat = s > 0.15 && a > 0.2 ? 6 : 0
+        p.legLift[i] = CGFloat(low) + walkLift * CGFloat(1 - r) + CGFloat(r * max(0, s) * 8)
+        p.legRot[i] = -dir * CGFloat(34 * r * s)              // feet reach forward, kick back
+    }
+    p.lArm.dy -= CGFloat(2 * a); p.rArm.dy -= CGFloat(2 * a)
+    if r > 0 {
+        let s = sin(phase)
+        p.bodyRot += dir * CGFloat(9 * r)                     // lean into the sprint
+        p.bodyDX += dir * CGFloat(3 * r)
+        p.gy = CGFloat(-7 * r * abs(sin(phase)))              // airborne between strides
+        p.lArm.rot += CGFloat(40 * r * s); p.lArm.dy -= CGFloat(3 * r)
+        p.rArm.rot += CGFloat(40 * r * s); p.rArm.dy -= CGFloat(3 * r)
+    }
+    return p
+}
+
 /// How far up the view reaches: zooms out for the flag so the pole fits in the 30 pt bar.
 private func viewTop(_ sc: Scene) -> CGFloat {
     guard sc.mood == .done else { return G.viewTop }
@@ -368,16 +656,44 @@ private func viewTop(_ sc: Scene) -> CGFloat {
 // MARK: - Renderer
 
 enum Renderer {
+    /// Where the mood's own animation has him standing (his gx) on the full bar.
+    static func restingX(_ sc: Scene) -> CGFloat { sc.mood == .idle ? idlePose(sc.t).gx : 0 }
+
+    /// The gx that puts his middle under view x `vx` on the full bar (same layout as `draw`).
+    /// He may walk the whole width of the page, keeping his hands just inside its edges.
+    static func mascotX(atViewX vx: CGFloat, bounds: CGRect, scene: Scene) -> CGFloat {
+        let s0 = bounds.height / G.viewUnits
+        let s = bounds.height / (G.ground + 3 - viewTop(scene))
+        let x0 = bounds.minX + 8 + 22 * s0 + G.body.midX * (s0 - s)
+        let gx = (vx - x0) / s - G.body.midX
+        let minX = (bounds.minX + 2 - x0) / s - G.lArm.minX
+        let maxX = (bounds.maxX - 2 - x0) / s - G.rArm.maxX
+        return min(maxX, max(minX, gx))
+    }
+
     /// Draws the scene into `bounds` of a flipped view.
-    static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool) {
+    static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool, snow: Bool = true) {
         let s0 = bounds.height / G.viewUnits
         let top = viewTop(scene)
         let s = bounds.height / (G.ground + 3 - top)
         let keepCentre = G.body.midX * (s0 - s)     // zooming keeps the mascot centred where it was
         let x0: CGFloat = (compact ? bounds.minX + 2 + 10 * s0 : bounds.minX + 8 + 22 * s0) + keepCentre
 
+        // While he walks after your finger the text stays put, and only fades out while he's
+        // actually over it: on the left, beside his spot, the messages keep showing.
         if !compact {
-            drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6, bounds: bounds)
+            let tx = bounds.minX + 8 + 22 * s0 + 206 * s0 + 10
+            var alpha: CGFloat = 1
+            if let play = scene.play, play.kind == .follow, let gx = play.x {
+                let right = x0 + (gx + G.rArm.maxX) * s
+                alpha = 1 - min(1, max(0, (right - tx + 6) / 24))
+            }
+            if alpha > 0.01 {
+                c.saveGState()
+                c.setAlpha(alpha)
+                drawText(scene, x: tx, maxX: bounds.maxX - (isWinter ? treeRoom : 6), bounds: bounds)
+                c.restoreGState()
+            }
         }
 
         c.saveGState()
@@ -386,14 +702,151 @@ enum Renderer {
         c.scaleBy(x: s, y: s)
         drawStage(c, scene, compact: compact)
         c.restoreGState()
+
+        // The small mascots (tray, page-switcher icon) get a light dusting, not the whole snowbank.
+        if snow && isWinter { drawSnow(c, bounds: bounds, t: CACurrentMediaTime(), light: compact) }
+    }
+
+    // MARK: Snow
+
+    /// White pixel flakes drifting down across the whole bar, and a lumpy snowbank along the bottom
+    /// that the mascot's feet sink into. Drawn in view points (the bar is 30 pt tall, 2 px per pt).
+    /// Snow and the tree come out every year from 1 December to 19 January.
+    /// `defaults write com.touchbarclaude.app winter -bool YES/NO` forces it on or off.
+    static var isWinter: Bool {
+        if let forced = UserDefaults.standard.object(forKey: "winter") as? Bool { return forced }
+        let d = Calendar.current.dateComponents([.month, .day], from: Date())
+        return d.month == 12 || (d.month == 1 && (d.day ?? 0) <= 19)
+    }
+
+    static let treeRoom: CGFloat = 36           // the tree's corner on the right, kept clear of text
+    private static let treeGlyph = [
+        "........*........",
+        "......*****......",
+        ".......***.......",
+        "......**.**......",
+        "........#........",
+        ".......###.......",
+        "......#o###......",
+        ".......###.......",
+        "......####o#.....",
+        ".....#o######....",
+        "....#####o####...",
+        "......#####......",
+        ".....o#######....",
+        "....#####o####...",
+        "...#o#########...",
+        "..#######o##o###.",
+        ".....#######.....",
+        "....##o#######...",
+        "...#######o####..",
+        "..#o####o######o.",
+        ".######o####o###.",
+        "#o#########o####o",
+        ".......TTT.......",
+        ".......TTT.......",
+    ]
+    private static let treeLight = rgb(0x3E9B4F), treeDark = rgb(0x24703A), trunk = rgb(0x7A4B2E)
+    private static let bulbs = [rgb(0xFF5A4E), rgb(0xF2C14E), rgb(0x6FB7E8), rgb(0xE86FA8)]
+
+    /// A little pixel Christmas tree near the right end: twinkling baubles and a glowing star.
+    private static func drawTree(_ c: CGContext, bounds: CGRect, t: Double) {
+        let px: CGFloat = 1
+        let cols = CGFloat(treeGlyph[0].count)
+        let x0 = (bounds.maxX - treeRoom / 2 - cols * px / 2).rounded()
+        let y0 = bounds.maxY - CGFloat(treeGlyph.count) * px - 0.5   // trunk sinks into the snow
+        let mid = Int(cols) / 2
+        var bulb = 0
+        for (r, row) in treeGlyph.enumerated() {
+            for (col, ch) in row.enumerated() where ch != "." {
+                let rect = CGRect(x: x0 + CGFloat(col) * px, y: y0 + CGFloat(r) * px, width: px, height: px)
+                switch ch {
+                case "*":
+                    let glow = 0.85 + 0.15 * sin(t * 3)
+                    c.setFillColor(C.gold.copy(alpha: CGFloat(glow)) ?? C.gold)
+                case "T": c.setFillColor(trunk)
+                case "o":
+                    let i = bulb; bulb += 1
+                    let on = sin(t * 2.2 + Double(i) * 1.7) > -0.3      // each bauble blinks on its own beat
+                    let colr = bulbs[i % bulbs.count]
+                    c.setFillColor(on ? colr : (colr.copy(alpha: 0.35) ?? colr))
+                default: c.setFillColor(col > mid ? treeDark : treeLight)  // shade the right side
+                }
+                c.fill(rect)
+            }
+        }
+    }
+
+    private static func drawSnow(_ c: CGContext, bounds: CGRect, t: Double, light: Bool = false) {
+        let px: CGFloat = 1                                  // one snow "pixel": 2 screen pixels
+        func snap(_ v: CGFloat) -> CGFloat { (v / px).rounded(.down) * px }
+        c.saveGState()
+        c.clip(to: bounds)
+
+        // Flakes: each has its own column, speed, size and sway, all fixed by its index.
+        let count = max(6, Int(bounds.width / 9))
+        for i in 0..<count {
+            var rng = LCG(i &* 7919 &+ 17)
+            let x0 = CGFloat(rng.next()) * bounds.width
+            let speed = 4 + 6 * rng.next()                   // pt per second
+            let size: CGFloat = rng.next() < 0.25 ? 2 : 1
+            let sway = 1 + 2.5 * rng.next(), freq = 0.6 + 0.9 * rng.next(), ph = rng.next() * 6.3
+            let span = Double(bounds.height + 4)
+            let y = bounds.minY - 2 + CGFloat(fmod(t * speed + rng.next() * span, span))
+            var x = x0 + CGFloat(sin(t * freq + ph)) * CGFloat(sway)
+            x = fmod(x + bounds.width, bounds.width) + bounds.minX
+            let alpha = size > 1 ? 0.95 : 0.55 + 0.35 * rng.next()
+            c.setFillColor(CGColor(gray: 1, alpha: CGFloat(alpha)))
+            c.fill(CGRect(x: snap(x), y: snap(y), width: size, height: size))
+        }
+
+        if !light { drawTree(c, bounds: bounds, t: t) }   // behind the bank, in front of nothing else
+
+        // Snowbank: a few overlapping waves plus two big drifts, so it's uneven and lopsided.
+        let w = bounds.width
+        func height(_ x: CGFloat) -> CGFloat {
+            let u = Double(x)
+            var h = 3.0 + 1.2 * sin(u * 0.043 + 1.3) + 0.8 * sin(u * 0.117 + 0.4) + 0.5 * sin(u * 0.29 + 2.1)
+            h += 4.0 * exp(-pow((u - Double(w) + Double(treeRoom) / 2 + 6) / 40, 2))   // a deep drift round the tree       // a deep drift on the right
+            h += 2.5 * exp(-pow((u - 10) / 26, 2))                       // a smaller one at the left edge
+            h += 1.2 * exp(-pow((u - Double(w) * 0.5) / 60, 2))
+            return light ? 1 : max(1, CGFloat(h))
+        }
+        let col: CGFloat = 2
+        var x: CGFloat = 0
+        while x < w {
+            let h = snap(height(x + col / 2))
+            let top = bounds.maxY - h
+            c.setFillColor(CGColor(srgbRed: 0.80, green: 0.86, blue: 0.95, alpha: 1))   // bluish shade inside
+            c.fill(CGRect(x: bounds.minX + x, y: top + 1, width: col, height: h))
+            c.setFillColor(CGColor(gray: 1, alpha: 1))                                 // bright crust on top
+            c.fill(CGRect(x: bounds.minX + x, y: top, width: col, height: min(h, 1.5)))
+            x += col
+        }
+        // A little sparkle now and then on the crust.
+        let n = Int(w / 40)
+        for i in 0..<n {
+            var rng = LCG(i &* 131 &+ 3)
+            let sx = CGFloat(rng.next()) * w
+            let tw = sin(t * (1.5 + rng.next() * 2) + rng.next() * 6.3)
+            guard tw > 0.85 else { continue }
+            c.setFillColor(CGColor(srgbRed: 0.85, green: 0.95, blue: 1, alpha: CGFloat((tw - 0.85) / 0.15)))
+            c.fill(CGRect(x: bounds.minX + snap(sx), y: bounds.maxY - snap(height(sx)) - 1, width: 1, height: 1))
+        }
+        c.restoreGState()
     }
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
         let t = sc.t
+        if let play = sc.play {
+            drawPlay(c, sc, play, compact: compact)
+            return
+        }
         switch sc.mood {
         case .idle:
             var p = idlePose(t)
             if compact { p.gx = 0 }
+            applyTyping(&p, sc)
             drawMascot(c, p)
 
         case .waiting:
@@ -402,9 +855,17 @@ enum Renderer {
             drawBubble(c, t)
 
         case .working:
-            if !compact { drawWall(c, t) }
-            drawMascot(c, workingPose(t), prop: drawHammer)
-            drawSparks(c, t)
+            let clock = workClock(t)
+            if !compact { drawWall(c, clock.hammer) }
+            if let w = clock.weld {
+                if !compact { drawWeldPost(c, w) }
+                drawMascot(c, weldPose(w), prop: drawTorch, bodyProp: { drawWeldMask($0, w) })
+                drawWeldArc(c, w)
+                if w < 0.15 { drawSparks(c, clock.hammer + w) }   // last strike's sparks finish
+            } else {
+                drawMascot(c, workingPose(clock.hammer), prop: drawHammer)
+                drawSparks(c, clock.hammer)
+            }
 
         case .done:
             drawConfetti(c, t)      // behind the mascot
@@ -412,7 +873,9 @@ enum Renderer {
                 drawStompSprite(c, Int(t / stompFrame) % 8)
             } else {
                 let tf = t - celebrateDuration
-                drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
+                var p = flagPose(tf)
+                applyTyping(&p, sc)
+                drawMascot(c, p, bodyProp: { c in drawFlag(c, tf) })
             }
         }
     }
@@ -430,7 +893,7 @@ enum Renderer {
         c.translateBy(x: p.bodyDX, y: p.bodyDY)
         c.translateBy(x: G.bodyPivot.x, y: G.bodyPivot.y)
         c.rotate(by: rad(p.bodyRot))
-        c.scaleBy(x: 1, y: p.bodySY)
+        c.scaleBy(x: p.bodySX, y: p.bodySY)
         c.translateBy(x: -G.bodyPivot.x, y: -G.bodyPivot.y)
     }
 
@@ -445,15 +908,20 @@ enum Renderer {
         c.setFillColor(C.clay)
         for i in 0..<4 {
             c.saveGState()
+            // Legs close in towards the middle when the body is squeezed (turning round).
+            let legCX = G.bodyPivot.x + (G.legX[i] + G.legW / 2 - G.bodyPivot.x) * p.bodySX
+            if p.bodySX != 1 {
+                c.translateBy(x: legCX, y: 0); c.scaleBy(x: max(p.bodySX, 0.5), y: 1); c.translateBy(x: -legCX, y: 0)
+            }
             if p.legHipPivot {
-                c.translateBy(x: G.legX[i] + G.legW / 2, y: G.hip + p.bodyDY)
+                c.translateBy(x: legCX, y: G.hip + p.bodyDY)
                 c.rotate(by: rad(p.legRot[i]))
                 let len = G.ground - G.hip - p.legLift[i]
                 c.fill(CGRect(x: -G.legW / 2, y: -6, width: G.legW, height: len + 6))
                 c.restoreGState()
                 continue
             }
-            c.translateBy(x: G.legX[i] + G.legW / 2, y: G.ground)
+            c.translateBy(x: legCX, y: G.ground)
             c.rotate(by: rad(p.legRot[i]))
             c.scaleBy(x: 1, y: p.legSY[i])
             let full = G.ground - G.hip + 6
@@ -489,7 +957,59 @@ enum Renderer {
         c.restoreGState()
     }
 
+    /// While you type: his eyes pop up into big emoji eyes that glance left and right.
+    private static func applyTyping(_ p: inout Pose, _ sc: Scene) {
+        guard sc.typing > 0 else { return }
+        p.eyes = .emoji
+        p.eyeGrow = CGFloat(backOut(sc.typing))
+        // Glance right, then left, then right...: a quick dart, then hold.
+        let k = sc.typingT / 0.85
+        let i = Int(k.rounded(.down)), f = k - Double(i)
+        let to: Double = i % 2 == 0 ? 1 : -1
+        let from: Double = i == 0 ? 0 : -to
+        p.look = CGFloat(from + (to - from) * power2InOut(seg(f, 0, 0.22))) * CGFloat(min(1, sc.typing * 1.5))
+        p.eyeDX = 0; p.eyeDY = 0
+    }
+
+    private static let eyeWhite = rgb(0xFFFFFF)
+    private static let pupil = rgb(0x111111)
+
+    /// Apple-style emoji eye: a tall white oval with a big dark pupil, grown from the small square eye.
+    private static func drawEmojiEye(_ c: CGContext, ex: CGFloat, _ p: Pose) {
+        let g = p.eyeGrow
+        let toMiddle = (ex < G.body.midX ? 5 : -5) * g      // closer together, like 👀
+        let cx = ex + G.eyeSize / 2 + p.eyeDX + toMiddle, cy = G.eyeY + G.eyeSize / 2 + p.eyeDY + 2.5 * g
+        // The old square eye shrinks away underneath as the new one grows.
+        if g < 1 {
+            let s = G.eyeSize * max(0, 1 - g)
+            c.setFillColor(C.eye)
+            c.fill(CGRect(x: cx - s / 2, y: cy - s / 2, width: s, height: s))
+        }
+        let w = G.eyeSize + 17 * g, h = (G.eyeSize + 25 * g) * max(0.08, p.blink)
+        guard g > 0.02 else { return }
+        let white = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+        c.saveGState()
+        c.setAlpha(min(1, g * 2.5))
+        c.setFillColor(eyeWhite)
+        c.fillEllipse(in: white)
+        c.setStrokeColor(C.eye.copy(alpha: 0.55) ?? C.eye)
+        c.setLineWidth(1.6)
+        c.strokeEllipse(in: white)
+        // Pupil: a dark oval sliding to the side it looks at, kept inside the white.
+        c.addEllipse(in: white); c.clip()
+        let pw = w * 0.56, ph = h * 0.62
+        let px = cx + p.look * (w / 2 - pw / 2 - 1.2) - pw / 2
+        let py = cy + h * 0.06 - ph / 2
+        c.setFillColor(pupil)
+        c.fillEllipse(in: CGRect(x: px, y: py, width: pw, height: ph))
+        c.restoreGState()
+    }
+
     private static func drawEyes(_ c: CGContext, _ p: Pose) {
+        if p.eyes == .emoji {
+            for ex in G.eyeX { drawEmojiEye(c, ex: ex, p) }
+            return
+        }
         c.setFillColor(C.eye)
         c.setStrokeColor(C.eye)
         for ex in G.eyeX {
@@ -510,8 +1030,232 @@ enum Renderer {
                 c.fill(CGRect(x: cx - 6, y: hy, width: 12, height: 6))
                 c.fill(CGRect(x: cx - 12, y: hy + 6, width: 6, height: 6))
                 c.fill(CGRect(x: cx + 6, y: hy + 6, width: 6, height: 6))
+            case .closed:
+                // Asleep: a thin line low in the eye.
+                c.fill(CGRect(x: x - 1, y: y + G.eyeSize - 4, width: G.eyeSize + 2, height: 3))
+            case .dizzy:
+                // Pixel X: corners and middle of a 3x3 grid.
+                let cs = G.eyeSize / 3
+                for (i, j) in [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)] as [(CGFloat, CGFloat)] {
+                    c.fill(CGRect(x: x + i * cs, y: y + j * cs, width: cs, height: cs))
+                }
+            case .angry:
+                // Slanted down towards the middle of the face: the outer top corner stays.
+                let left = ex < G.body.midX
+                c.fill(CGRect(x: x, y: y + 5, width: G.eyeSize, height: G.eyeSize - 5))
+                c.fill(CGRect(x: left ? x : x + G.eyeSize / 2, y: y + 1.5, width: G.eyeSize / 2, height: 3.5))
+            case .hidden, .emoji:
+                break
             }
         }
+    }
+
+    // MARK: Play (reactions to taps)
+
+    private static func drawPlay(_ c: CGContext, _ sc: Scene, _ play: Play, compact: Bool) {
+        let u = play.t
+        var p: Pose
+        switch play.kind {
+        case .wave: p = wavePose(u)
+        case .jump: p = jumpPose(u)
+        case .spin: p = spinPose(u)
+        case .heart: p = heartPose(u)
+        case .giggle: p = gigglePose(u)
+        case .dizzy: p = dizzyPose(u)
+        case .sleep: p = sleepPose(u)
+        case .wake: p = wakePose(u)
+        case .follow: p = followPose(u, play.walk, run: play.run, phase: play.phase)
+        }
+        // Play where he was standing: idle walks him across the bar (its time is held while he plays).
+        if compact { p.gx = 0 }
+        else if let x = play.x { p.gx = x }
+        else { p.gx += restingX(sc) }
+        if play.kind == .follow && play.run > 0.2 && !compact {
+            drawRunTrail(c, gx: p.gx, dir: play.walk < 0 ? -1 : 1, run: play.run, phase: play.phase)
+        }
+        drawMascot(c, p)
+        if play.kind == .follow && play.run > 0.2 && !compact {
+            drawRunBolts(c, p, dir: play.walk < 0 ? -1 : 1, run: play.run, phase: play.phase)
+        }
+
+        c.saveGState()
+        c.translateBy(x: p.gx, y: 0)
+        switch play.kind {
+        case .heart: drawHeart(c, u)
+        case .giggle: drawHaHa(c, u)
+        case .dizzy: drawDizzy(c, u)
+        case .sleep: drawZzz(c, u)
+        case .wake: drawStartle(c, u)
+        default: break
+        }
+        c.restoreGState()
+    }
+
+    /// Sprinting: speed lines streaming off his back and dust kicked up behind his heels.
+    private static func drawRunTrail(_ c: CGContext, gx: CGFloat, dir: CGFloat, run: CGFloat, phase: Double) {
+        let k = min(1, (run - 0.2) / 0.5)
+        let back = dir > 0 ? gx + G.body.minX - 6 : gx + G.body.maxX + 6   // just behind him
+        c.saveGState()
+        // Speed lines: three dashes that flicker in length with the stride.
+        c.setFillColor(C.pole.copy(alpha: 0.55 * k) ?? C.pole)
+        for (n, y) in [CGFloat(8), 26, 44].enumerated() {
+            let len = (22 + 14 * CGFloat(abs(sin(phase + Double(n) * 1.3)))) * k
+            let x0 = back - dir * (4 + CGFloat(n % 2) * 8)
+            c.fill(CGRect(x: dir > 0 ? x0 - len : x0, y: y, width: len, height: 4))
+        }
+        // Dust: a puff per step, drifting back, rising and shrinking as it fades.
+        for n in 0..<3 {
+            let f = fmod(phase / .pi + Double(n) / 3, 1)
+            let size = CGFloat(10 * (1 - f)) * k
+            guard size > 0.5 else { continue }
+            c.setFillColor(C.brick.copy(alpha: 0.8 * (1 - f) * k) ?? C.brick)
+            let x = back - dir * CGFloat(6 + 34 * f)
+            c.fill(CGRect(x: x - size / 2, y: G.ground - size - CGFloat(10 * f), width: size, height: size))
+        }
+        c.restoreGState()
+    }
+
+    private static let boltGlyphs = [
+        ["..#", ".#.", "###", ".#.", "#.."],
+        ["..#", ".##", "##.", ".#.", "#.."],
+    ]
+
+    /// Sprinting: tiny lightning bolts crackle off a foot as it pushes off the ground —
+    /// small, brief and not on every step, so they stay subtle.
+    private static func drawRunBolts(_ c: CGContext, _ p: Pose, dir: CGFloat, run: CGFloat, phase: Double) {
+        let k = min(1, (run - 0.2) / 0.3)
+        let step = Int((phase / .pi).rounded(.down))          // one push-off per half stride
+        let within = fmod(phase / .pi, 1)
+        guard within < 0.8 else { return }                    // shows for most of the step
+        var rng = LCG(step &* 31 &+ 5)
+        let fade = CGFloat(1 - power3In(within / 0.8)) * k
+        // The bar is ~0.27 pt per unit, so a glyph pixel must be ~6 units to read as a bolt (~1.6 pt).
+        let px: CGFloat = 6
+        let back = dir > 0 ? G.body.minX : G.body.maxX         // just behind his trailing edge
+        c.saveGState()
+        c.translateBy(x: p.gx, y: p.gy)
+        for n in 0..<(rng.next() < 0.5 ? 1 : 2) {
+            var glyph = boltGlyphs[Int(rng.next() * 2) % 2]
+            if dir < 0 { glyph = glyph.map { String($0.reversed()) } }   // lean away from the run
+            let color = rng.next() < 0.5 ? arcBlue : C.gold
+            let drift = CGFloat(10 * within)                                 // left behind as he runs
+            let cx = back - dir * (CGFloat(8 + 16 * n) + CGFloat(6 * rng.next()) + drift)
+            let x = cx - 1.5 * px
+            let y = G.ground - 5 * px - CGFloat(n) * 10 - CGFloat(8 * within)
+            c.setFillColor(color.copy(alpha: 0.35 * fade) ?? color)        // soft halo
+            fillGlyph(c, glyph, x: x - 1.5, y: y - 1.5, px: px + 1)
+            c.setFillColor(color.copy(alpha: fade) ?? color)
+            fillGlyph(c, glyph, x: x, y: y, px: px)
+        }
+        c.restoreGState()
+    }
+
+    private static func fillGlyph(_ c: CGContext, _ rows: [String], x: CGFloat, y: CGFloat, px: CGFloat) {
+        var rects: [CGRect] = []
+        for (r, row) in rows.enumerated() {
+            for (col, ch) in row.enumerated() where ch == "#" {
+                rects.append(CGRect(x: x + CGFloat(col) * px, y: y + CGFloat(r) * px, width: px, height: px))
+            }
+        }
+        c.beginPath(); c.addRects(rects); c.fillPath()
+    }
+
+    private static let heartGlyph = [
+        ".##.##.",
+        "#######",
+        "#######",
+        ".#####.",
+        "..###..",
+        "...#...",
+    ]
+    /// A pink pixel heart pops out beside his head, floats up and fades.
+    private static func drawHeart(_ c: CGContext, _ u: Double) {
+        guard u >= 0.1 else { return }
+        let v = u - 0.1
+        let pop = power2Out(seg(v, 0, 0.2))
+        let px = 2 * CGFloat(pop)
+        let rise = CGFloat(9 * power2Out(seg(v, 0, 1.5)))
+        let cx: CGFloat = 114, cy: CGFloat = 6 - rise
+        c.saveGState()
+        c.setAlpha(CGFloat(0.75 * (1 - seg(v, 1.1, 1.55))))
+        c.setFillColor(C.confetti[4])
+        fillGlyph(c, heartGlyph, x: cx - 3.5 * px, y: cy - 3 * px, px: px)
+        c.restoreGState()
+    }
+
+    private static let hGlyph = ["#.#", "#.#", "###", "#.#", "#.#"]
+    private static let aGlyph = [".#.", "#.#", "###", "#.#", "#.#"]
+    /// "HA" "HA" popping up in turn while he giggles.
+    private static func drawHaHa(_ c: CGContext, _ u: Double) {
+        guard u < 1.25 else { return }
+        let px: CGFloat = 1.8
+        let spots: [(CGFloat, CGFloat)] = [(102, -2), (116, -14)]
+        let beat = Int(u / 0.3)
+        let (x, y) = spots[beat % 2]
+        let hop: CGFloat = 0
+        c.setFillColor(C.gold.copy(alpha: 0.65) ?? C.gold)
+        fillGlyph(c, hGlyph, x: x, y: y + hop, px: px)
+        fillGlyph(c, aGlyph, x: x + 4 * px, y: y + hop, px: px)
+    }
+
+    private static let starGlyph = [".#.", "###", ".#."]
+    private static let angerGlyph = [
+        "##.##",
+        "#...#",
+        ".....",
+        "#...#",
+        "##.##",
+    ]
+    /// Stars circling his head while dizzy; a throbbing anger mark while grumpy.
+    private static func drawDizzy(_ c: CGContext, _ u: Double) {
+        if u < dizzyFor {
+            let fade = seg(u, 0, 0.15) * (1 - seg(u, dizzyFor - 0.2, dizzyFor))
+            c.saveGState()
+            c.setAlpha(CGFloat(0.6 * fade))
+            c.setFillColor(C.gold)
+            let px: CGFloat = 2
+            for i in 0..<2 {
+                let a = u * 2 * .pi * 1.0 + Double(i) * .pi
+                let x = G.body.midX + CGFloat(26 * cos(a)) - 1.5 * px
+                let y = -9 + CGFloat(5 * sin(a)) - 1.5 * px
+                fillGlyph(c, starGlyph, x: x, y: y, px: px)
+            }
+            c.restoreGState()
+            return
+        }
+        let v = u - dizzyFor
+        let px = 1.6 * CGFloat(power2Out(seg(v, 0, 0.12)))
+        c.setFillColor(rgb(0xE0533D).copy(alpha: 0.6) ?? rgb(0xE0533D))
+        fillGlyph(c, angerGlyph, x: 100 - 2.5 * px, y: -4 - 2.5 * px, px: px)
+    }
+
+    private static let zGlyph = ["####", "..#.", ".#..", "####"]
+    /// "z z z" drifting up and away while he naps.
+    private static func drawZzz(_ c: CGContext, _ u: Double) {
+        guard u > 1.0 else { return }
+        let period = 2.4
+        c.saveGState()
+        c.setFillColor(C.paper)
+        for i in 0..<3 {
+            let a = u - 1.0 - Double(i) * period / 3
+            guard a >= 0 else { continue }
+            let age = fmod(a, period)
+            let k = age / period
+            c.setAlpha(CGFloat(0.5 * seg(age, 0, 0.3) * (1 - seg(age, 1.7, period))))
+            let px = CGFloat(1.2 + 0.8 * k)
+            fillGlyph(c, zGlyph, x: 96 + CGFloat(28 * k), y: 6 - CGFloat(26 * k), px: px)
+        }
+        c.restoreGState()
+    }
+
+    private static let bangGlyph = ["#", "#", "#", ".", "#"]
+    /// A startled "!" as he wakes.
+    private static func drawStartle(_ c: CGContext, _ u: Double) {
+        guard u >= 0.12 && u < 0.75 else { return }
+        let px: CGFloat = 2
+        let hop: CGFloat = 0
+        c.setFillColor(C.gold.copy(alpha: 0.65) ?? C.gold)
+        fillGlyph(c, bangGlyph, x: 108, y: -6 + hop, px: px)
     }
 
     // MARK: Props (drawn in right-arm space; hand is around x 98...116, y 26...42)
@@ -561,6 +1305,140 @@ enum Renderer {
     }
 
     // MARK: World effects
+
+    // MARK: Welding
+
+    private static let maskFront = rgb(0x5A5F66)
+    private static let maskBack = rgb(0x3C4046)
+    private static let lens = rgb(0x1E3B2C)
+    private static let lensLit = rgb(0x4FA872)
+    private static let arcBlue = rgb(0xBFE3FF)
+    private static let beadCool = rgb(0x8E949B)
+
+    /// The torch, drawn for the long arm like the hammer: nozzle tip at arm x 131 (35 from the pivot).
+    private static func drawTorch(_ c: CGContext) {
+        c.setFillColor(C.steel)
+        c.fill(CGRect(x: 112, y: 29.5, width: 15, height: 6))
+        c.setFillColor(C.gold)
+        c.fill(CGRect(x: 119, y: 29.5, width: 2, height: 6))
+        c.setFillColor(C.steelDark)
+        c.fill(CGRect(x: 127, y: 30.5, width: 4, height: 4))
+        c.setFillColor(C.clay)
+        c.fill(CGRect(x: G.rArm.minX, y: G.rArm.minY, width: G.rArm.width + 11, height: G.rArm.height))
+    }
+
+    /// Welding mask, in body space: drops onto his head, flips down over the eyes (a hinge at the
+    /// top, foreshortened as it turns), flips back up and lifts away at the end.
+    private static func drawWeldMask(_ c: CGContext, _ w: Double) {
+        var drop: CGFloat = 0, alpha: CGFloat = 1
+        if w < 0.3 { drop = -22 * CGFloat(1 - power2Out(seg(w, 0, 0.3))) }
+        if w > 4.95 { let k = seg(w, 4.95, 5.2); drop = -18 * CGFloat(power3In(k)); alpha = CGFloat(1 - k) }
+        guard alpha > 0.01 else { return }
+        c.saveGState()
+        c.setAlpha(alpha)
+        let hinge: CGFloat = 1 + drop
+        let theta = (1 - maskDown(w)) * 120 * .pi / 180
+        let ext = CGFloat(36 * cos(theta))         // + hangs down over the face, - sticks up
+        // Headband with the hinge knobs on both sides.
+        c.setFillColor(C.steelDark)
+        c.fill(CGRect(x: G.body.minX, y: hinge - 1, width: G.body.width, height: 4))
+        c.fill(CGRect(x: G.body.minX - 4, y: hinge - 2, width: 6, height: 7))
+        c.fill(CGRect(x: G.body.maxX - 2, y: hinge - 2, width: 6, height: 7))
+        if ext >= 0 {
+            c.setFillColor(maskFront)
+            c.fill(CGRect(x: 13, y: hinge, width: 81, height: ext))
+            if ext > 14 {
+                let burning = w > arcOn && w < arcOff
+                let lit = burning ? CGFloat(0.4 + 0.6 * LCG(Int(w * 30)).nextValue) : 0
+                c.setFillColor(lens)
+                c.fill(CGRect(x: 22, y: hinge + ext * 0.3, width: 63, height: ext * 0.3))
+                if lit > 0 {                        // the arc glares in the lens
+                    c.setFillColor(lensLit.copy(alpha: lit) ?? lensLit)
+                    c.fill(CGRect(x: 22, y: hinge + ext * 0.3, width: 63, height: ext * 0.3))
+                }
+                c.setFillColor(C.paper.copy(alpha: 0.7) ?? C.paper)
+                c.fill(CGRect(x: 26, y: hinge + ext * 0.3 + 2, width: 6, height: 3))
+            }
+        } else {
+            c.setFillColor(maskBack)
+            c.fill(CGRect(x: 13, y: hinge + ext, width: 81, height: -ext))
+        }
+        c.restoreGState()
+    }
+
+    /// The steel post he welds: dropped in at the start, with the bead climbing up it,
+    /// white-hot at the torch and cooling through gold and orange to grey. Fades out at the end.
+    private static func drawWeldPost(_ c: CGContext, _ w: Double) {
+        let fall = 1 - power2Out(seg(w, 0.05, 0.35))
+        let fade = CGFloat(1 - seg(w, 4.95, 5.2))
+        guard fade > 0.01 else { return }
+        c.saveGState()
+        c.setAlpha(fade)
+        c.translateBy(x: 0, y: CGFloat(-40 * fall))
+        c.setFillColor(C.steelDark)
+        c.fill(CGRect(x: 121, y: 40, width: 12, height: G.ground - 40))
+        c.setFillColor(C.steel)
+        c.fill(CGRect(x: 121, y: 40, width: 3, height: G.ground - 40))
+        c.restoreGState()
+
+        guard w > arcOn else { return }
+        c.saveGState()
+        c.setAlpha(fade)
+        let tipY = weldTip(w).y
+        var y = seamBottom
+        var n = 0
+        while y >= tipY {
+            let welded = arcOn + Double((seamBottom - y) / (seamBottom - seamTop)) * (arcOff - arcOn)
+            let age = w - welded
+            let color = age < 0.25 ? C.paper : age < 0.8 ? C.gold : age < 1.8 ? C.clay : beadCool
+            c.setFillColor(color)
+            c.fill(CGRect(x: seamX - 2 + (n % 2 == 0 ? 0 : 0.5), y: y - 2, width: 4, height: 2.2))
+            y -= 2; n += 1
+        }
+        c.restoreGState()
+    }
+
+    /// The arc: a flickering white-blue glare at the nozzle and a steady spray of sparks.
+    private static func drawWeldArc(_ c: CGContext, _ w: Double) {
+        guard w > arcOn && w < arcOff else { return }
+        let tip = weldTip(w)
+        let f = CGFloat(0.6 + 0.4 * LCG(Int(w * 30)).nextValue)
+        func square(_ size: CGFloat, _ color: CGColor, _ a: CGFloat) {
+            c.setFillColor(color.copy(alpha: a) ?? color)
+            c.fill(CGRect(x: tip.x - size / 2, y: tip.y - size / 2, width: size, height: size))
+        }
+        // Glare: a flickering cross of light rays, then the white-hot core.
+        let ray = 9 + 9 * f
+        c.setFillColor(arcBlue.copy(alpha: 0.85) ?? arcBlue)
+        c.fill(CGRect(x: tip.x - ray, y: tip.y - 1, width: ray * 2, height: 2))
+        c.fill(CGRect(x: tip.x - 1, y: tip.y - ray, width: 2, height: ray * 2))
+        let d = ray * 0.45
+        for (sx, sy) in [(-1.0, -1.0), (1, -1), (-1, 1), (1, 1)] {
+            c.fill(CGRect(x: tip.x + CGFloat(sx) * d - 1, y: tip.y + CGFloat(sy) * d - 1, width: 2, height: 2))
+        }
+        square(8 + 3 * f, C.paper, 1)
+        square(3, arcBlue, 1)
+        // Sparks: a few spawned every 50 ms, flying out and falling with gravity.
+        let every = 0.05
+        let newest = Int(w / every)
+        for idx in max(0, newest - 7)...newest {
+            let born = Double(idx) * every
+            guard born >= arcOn else { continue }
+            let age = w - born
+            var rng = LCG(idx &* 7 &+ 3)
+            for i in 0..<3 {
+                let ang = -Double.pi * (0.05 + 0.9 * rng.next())
+                let v = 50 + 110 * rng.next()
+                let life = 0.2 + 0.2 * rng.next()
+                guard age < life else { continue }
+                let x = Double(tip.x) + cos(ang) * v * age
+                let y = Double(tip.y) + sin(ang) * v * age + 320 * age * age
+                c.setFillColor(i == 0 ? C.paper : i == 1 ? C.gold : C.clay)
+                let sz: CGFloat = age < life * 0.5 ? 3 : 2
+                c.fill(CGRect(x: (x / 1.5).rounded() * 1.5, y: (y / 1.5).rounded() * 1.5, width: sz, height: sz))
+            }
+        }
+    }
 
     private static func drawWall(_ c: CGContext, _ t: Double) {
         // A brick lands every second hammer strike; the wall resets after 16 bricks.

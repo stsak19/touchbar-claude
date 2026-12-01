@@ -76,3 +76,6 @@ enum ClaudePresence {
         return out
     }
 }
+
+@_silgen_name("proc_pidpath")
+func proc_pidpath(_ pid: Int32, _ buffer: UnsafeMutableRawPointer?, _ buffersize: UInt32) -> Int32

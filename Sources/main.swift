@@ -157,7 +157,31 @@ final class StatusModel {
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
     func activateFocusApp() {
-        focusApp()?.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        if let app = focusApp() {
+            app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        } else {
+            Self.openTerminalWithClaude()
+        }
+    }
+
+    /// No app running Claude (terminal closed): open Terminal and start `claude` in a new window.
+    static func openTerminalWithClaude() {
+        let src = """
+        tell application "Terminal"
+            activate
+            do script "claude"
+        end tell
+        """
+        DispatchQueue.global(qos: .userInitiated).async {
+            var err: NSDictionary?
+            NSAppleScript(source: src)?.executeAndReturnError(&err)
+            if err != nil {   // no Automation permission: at least open Terminal
+                DispatchQueue.main.async {
+                    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+                                                       configuration: NSWorkspace.OpenConfiguration())
+                }
+            }
+        }
     }
 
     /// The hook's notes on a session: transcript, cwd, app, ancestor pids, project, branch, project commands.
@@ -223,12 +247,60 @@ final class StatusModel {
 
     // MARK: Text for the bar
 
+    // MARK: Typing (big emoji eyes while you type into Claude's window)
+
+    private var typingStart = 0.0, lastTyped = -100.0
+    private var typingAppPid: pid_t = 0, typingAppCheck = -100.0
+    private var keyMonitor: Any?
+
+    /// Watches keystrokes (only their timing, never which keys) to know when you're typing to Claude.
+    /// macOS only delivers them with the Accessibility permission, which slash commands already use.
+    func watchTyping() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, !e.modifierFlags.contains(.command) else { return }
+            self.noteKey()
+        }
+    }
+
+    private func noteKey() {
+        let now = CACurrentMediaTime()
+        guard let front = NSWorkspace.shared.frontmostApplication else { return }
+        // Is the app you're typing in one that runs a Claude session? (cached briefly per app)
+        if front.processIdentifier != typingAppPid || now - typingAppCheck > 5 {
+            typingAppPid = commandTarget().app?.processIdentifier == front.processIdentifier
+                && !sessions.isEmpty ? front.processIdentifier : -front.processIdentifier
+            typingAppCheck = now
+        }
+        guard typingAppPid == front.processIdentifier else { return }
+        if now - lastTyped > Self.typingHold + Self.typingFade { typingStart = now }
+        lastTyped = now
+    }
+
+    static let typingHold = 1.4, typingFade = 0.3
+
     func scene() -> Scene {
+        var sc = baseScene()
+        let now = CACurrentMediaTime()
+        let since = now - lastTyped
+        if sc.mood == .idle || sc.mood == .done, since < Self.typingHold + Self.typingFade {
+            let up = min(1, (now - typingStart) / 0.28)
+            let down = 1 - max(0, min(1, (since - Self.typingHold) / Self.typingFade))
+            sc.typing = min(up, down)
+            sc.typingT = now - typingStart
+        }
+        return sc
+    }
+
+    private func baseScene() -> Scene {
         let t = CACurrentMediaTime() - animStart
         let now = Date().timeIntervalSince1970
         let isPreview = preview != nil
         switch mood {
         case .idle:
+            if sessions.isEmpty, !isPreview {   // no terminal with Claude: say how to open one
+                return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Double tap to open Claude")
+            }
             return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt")
         case .waiting:
             let n = waiting.count
@@ -317,6 +389,9 @@ final class MascotView: NSView {
         hold.allowedTouchTypes = .direct
         hold.minimumPressDuration = 0.45
         addGestureRecognizer(hold)
+        let pan = NSPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.allowedTouchTypes = .direct
+        addGestureRecognizer(pan)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -343,11 +418,164 @@ final class MascotView: NSView {
 
     @objc private func tapped() {
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
-        onTap?()
+        guard canPlay else { onTap?(); return }       // Claude is busy: straight to the session, as before
+        // Count taps until there's a short gap, then decide: 1 = play, 2 = onTap, 3+ = dizzy.
+        tapCount += 1
+        pendingTaps?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.resolveTaps() }
+        pendingTaps = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.tapWindow, execute: w)
+    }
+
+    // MARK: Play (the bar's mascot only): taps while Claude is idle or done
+
+    /// Single taps play with him; a double tap does `onTap`. Off: every tap does `onTap`.
+    var playful = false
+    static let tapWindow = 0.28       // max gap between taps of a double/multi tap
+    static let napAfter = 120.0       // idle this long with nobody playing: he dozes off
+    private var tapCount = 0
+    private var pendingTaps: DispatchWorkItem?
+    private var play: (kind: PlayKind, start: Double)?
+    private var lastReaction: PlayKind?
+    private var paused = 0.0          // seconds the mood's own animation has been held for play
+    private var moodStamp = -1.0
+    private var lastActive = CACurrentMediaTime()
+    private var lastScene: Scene?
+    private var lastFrame = CACurrentMediaTime()
+    // Following your finger: where it is (nil once lifted: he walks back home), where he is, how he walks.
+    private var followTarget: CGFloat?
+    private var followX: CGFloat = 0
+    private var followWalk: CGFloat = 0
+    private var followRun: CGFloat = 0       // 0 walking ... 1 full sprint
+    private var followPhase: Double = 0      // stride phase, quicker steps while running
+
+    /// Slide a finger along the bar and he walks after it; lift it and he walks back to his spot.
+    @objc private func panned(_ g: NSPanGestureRecognizer) {
+        switch g.state {
+        case .began, .changed:
+            swallowTap = true                         // the finger-up that ends the slide isn't a tap
+            guard canPlay, !compact, let sc = lastScene else { return }
+            followTarget = Renderer.mascotX(atViewX: g.location(in: self).x, bounds: bounds, scene: sc)
+            if play?.kind != .follow {
+                followX = Renderer.restingX(sc)       // start from where he's standing now
+                followWalk = 0
+                followRun = 0
+                followPhase = 0
+                startPlay(.follow)
+            }
+            lastActive = CACurrentMediaTime()
+        default:
+            followTarget = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.swallowTap = false }
+        }
+    }
+
+    /// One frame of following: walk towards the finger (or home), fast when far, easing in close.
+    /// Swipe quickly and the finger gets far ahead: past walking pace he breaks into a run.
+    private func stepFollow(home: CGFloat, dt: CGFloat) {
+        let target = followTarget ?? home
+        let diff = target - followX
+        let maxSpeed: CGFloat = followTarget == nil ? 260 : 950   // walks home, sprints after you
+        let v = max(-maxSpeed, min(maxSpeed, diff * 7))
+        followX += v * dt
+        let want = min(1, abs(v) / 35) * (v < 0 ? -1 : 1)
+        followWalk += (want - followWalk) * min(1, dt * 10)
+        let runWant = min(1, max(0, (abs(v) - 200) / 350))
+        followRun += (runWant - followRun) * min(1, dt * (runWant > followRun ? 8 : 4))
+        followPhase += Double(dt) * 2 * .pi / 0.24 * Double(1 + 1.3 * followRun)
+        if followTarget == nil, abs(diff) < 0.8, abs(followWalk) < 0.1 {   // back home: carry on as before
+            followX = home
+            endPlay(at: CACurrentMediaTime())
+            lastActive = CACurrentMediaTime()
+        }
+    }
+
+    /// Play whenever Claude is idle or done, terminal open or not. A double tap does `onTap`:
+    /// it jumps to the session, or with none open, opens Terminal with Claude.
+    private var canPlay: Bool {
+        playful && (model.mood == .idle || model.mood == .done)
+    }
+
+    private func resolveTaps() {
+        let n = tapCount
+        tapCount = 0
+        pendingTaps = nil
+        guard canPlay else { if n > 0 { onTap?() }; return }   // Claude got busy in the meantime
+        let napping = play?.kind == .sleep
+        switch n {
+        case 1:
+            startPlay(napping ? .wake : nextReaction())
+        case 2:
+            if napping { startPlay(.wake) } else { lastActive = CACurrentMediaTime() }
+            onTap?()
+        default:
+            startPlay(.dizzy)
+        }
+    }
+
+    /// A random reaction, never the same one twice in a row.
+    private func nextReaction() -> PlayKind {
+        PlayKind.reactions.filter { $0 != lastReaction }.randomElement() ?? .wave
+    }
+
+    private func startPlay(_ kind: PlayKind) {
+        let now = CACurrentMediaTime()
+        endPlay(at: now)
+        play = (kind, now)
+        if PlayKind.reactions.contains(kind) { lastReaction = kind }
+        lastActive = now
+    }
+
+    private func endPlay(at time: Double) {
+        guard let p = play else { return }
+        paused += max(0, time - p.start)
+        play = nil
+    }
+
+    /// The model's scene with any play on top. The mood's own animation is held while he plays,
+    /// so afterwards it carries on from where it stopped (no jump across the bar).
+    private func currentScene() -> Scene {
+        var sc = model.scene()
+        guard playful else { return sc }
+        let now = CACurrentMediaTime()
+        let dt = CGFloat(min(0.1, now - lastFrame))
+        lastFrame = now
+        if model.animStart != moodStamp {            // new mood: start fresh
+            moodStamp = model.animStart
+            paused = 0
+            play = nil
+            followTarget = nil
+            lastActive = now
+        }
+        guard sc.mood == .idle || sc.mood == .done else { lastScene = sc; return sc }
+        if let p = play, let d = p.kind.duration, now - p.start >= d {
+            endPlay(at: p.start + d)
+            lastActive = now
+        }
+        if let p = play, p.kind == .follow {
+            var held = sc
+            held.t = (p.start - model.animStart) - paused
+            stepFollow(home: Renderer.restingX(held), dt: dt)
+        }
+        if play == nil, sc.mood == .idle, now - lastActive >= Self.napAfter { startPlay(.sleep) }
+        if let p = play {
+            sc.t = (p.start - model.animStart) - paused
+            sc.play = Play(kind: p.kind, t: now - p.start)
+            if p.kind == .follow {
+                sc.play?.x = followX; sc.play?.walk = followWalk
+                sc.play?.run = followRun; sc.play?.phase = followPhase
+            }
+            if p.kind == .sleep { sc.subtitle = "Napping. Tap to wake" }
+        } else {
+            sc.t -= paused
+        }
+        lastScene = sc
+        return sc
     }
 
     @objc private func held(_ g: NSPressGestureRecognizer) {
         guard g.state == .began else { return }
+        lastActive = CACurrentMediaTime()
         swallowTap = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.swallowTap = false }
         onLongPress?()
@@ -355,12 +583,13 @@ final class MascotView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
+        let sc = currentScene()
         if showingDetails {
-            Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
+            Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: sc, compact: true)
             let (d, l) = model.detailInfo()
             DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
         } else {
-            Renderer.draw(c, bounds: bounds, scene: model.scene(), compact: compact)
+            Renderer.draw(c, bounds: bounds, scene: sc, compact: compact)
         }
     }
 }
@@ -454,13 +683,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.setPage(.status)
             self?.fullView.detailsUntil = CACurrentMediaTime() + 15
         }
+        // On the bar, while Claude is idle or done, a tap plays with him and a double tap jumps
+        // to the session (see MascotView.playful); while busy, a tap jumps straight there.
+        fullView.playful = true
         fullView.onTap = { [weak self] in self?.model.activateFocusApp() }
         fullView.onLongPress = { [weak self] in self?.fullView.toggleDetails() }
         setupPages()
 
         bar = NSTouchBar()
         bar.delegate = self
-        bar.defaultItemIdentifiers = [mainId, navId]
+        // Flexible space pushes the page buttons to the far right, next to the Control Strip.
+        bar.defaultItemIdentifiers = [mainId, .flexibleSpace, navId]
 
         let tray = NSCustomTouchBarItem(identifier: trayId)
         tray.view = trayView
@@ -470,6 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
         setupMenuBar()
 
+        model.watchTyping()
         model.onMoodChange = { [weak self] m in
             guard let self, !self.steppedAside else { return }
             if self.keepShowing || (self.autoShow && m != .idle) { self.showBar() }
@@ -635,7 +869,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             return
         }
         guard let app = model.commandTarget().app else {
-            commandsPage.toast("No Claude session found. Start Claude first")
+            StatusModel.openTerminalWithClaude()
+            commandsPage.toast("Opening Terminal with Claude. Tap the command again once it's ready")
             return
         }
         let text = "/" + cmd.name, run = runCommands
@@ -747,7 +982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private static func menuIcon() -> NSImage {
         let img = NSImage(size: NSSize(width: 26, height: 18), flipped: true) { r in
             guard let c = NSGraphicsContext.current?.cgContext else { return false }
-            Renderer.draw(c, bounds: r.insetBy(dx: 0, dy: 0), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true)
+            Renderer.draw(c, bounds: r.insetBy(dx: 0, dy: 0), scene: Scene(mood: .idle, t: 0, title: "", subtitle: ""), compact: true, snow: false)
             return true
         }
         return img
