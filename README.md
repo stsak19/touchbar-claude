@@ -35,6 +35,16 @@ While Claude is idle or done, the mascot on the Status page is yours to play wit
 
 When you type into the app running Claude, his eyes grow into big Apple-style emoji eyes that glance left and right, and shrink back a moment after you stop. Only the timing of key presses is used, never which keys. It needs the **Accessibility** permission (the same one slash commands use).
 
+<img width="540" alt="While you type, the mascot's eyes grow into big emoji eyes glancing left and right, then shrink back" src="docs/images/emoji-eyes.gif" />
+
+#### A coder on the right 💻
+
+On the right of the Status page sits a little pixel coder: black messy hair, black hoodie, white sneakers and a brown backpack hanging on his chair. When the bar shows up he reaches into the backpack, pulls out a laptop, sets it on his lap and opens it. The screen lights up his face, and he starts coding, with little coloured lines of code flying off the screen.
+
+He types along whenever you type to Claude (faster, the same key timing the emoji eyes use), and in short bursts of his own the rest of the time. In winter the Christmas tree stands just to his left.
+
+<img width="540" alt="The pixel coder on the right takes a laptop out of his backpack, opens it and types while Claude builds" src="docs/images/me-coding.gif" />
+
 #### Winter mode
 
 Every year from **1 December to 19 January**, white pixel snow falls across the bar onto an uneven snowbank, and a little pixel Christmas tree with twinkling baubles stands on the right.
@@ -223,6 +233,7 @@ This removes the hooks, the status line, the login item and the app's files in `
 | `Sources/Commands.swift` | Slash command list and typing them into Claude |
 | `Sources/Stats.swift` | Plan usage, today's totals and the Stats page |
 | `Sources/Presence.swift` | Notices when the Claude app or Claude Code starts and quits |
+| `Sources/Me.swift` | The pixel coder on the right, his chair, backpack and laptop |
 | `Resources/hey.wav` | The robot "hey!" played while Claude needs you |
 | `make-signing-cert.sh` | Makes a local signing certificate so the Accessibility permission survives rebuilds |
 
