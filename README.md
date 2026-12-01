@@ -6,8 +6,6 @@ Works with Claude Code in **Terminal** and in the **Claude desktop app**.
 
 <img width="1085" alt="Touchbar Claude+ on a real Touch Bar: the mascot at work, with the Status, / and Stats buttons on the right" src="docs/images/touchbar-status.png" />
 
-> Built on [Touchbar Claude](https://github.com/nokzon/touchbar-claude) by [Janelle Tan](https://github.com/nokzon) (MIT). The mascot, its animations and the session tracking are hers; [@SyedAliAsghar-512](https://github.com/SyedAliAsghar-512/touchbar-claude) added the command bar, the stats page and usage in the Claude app. This fork adds playing with the mascot, emoji eyes while you type and a winter mode.
-
 <br>
 
 ## New in this fork ❄
@@ -209,6 +207,6 @@ This removes the hooks, the status line, the login item and the app's files in `
 
 ## License
 
-Original [Touchbar Claude](https://github.com/nokzon/touchbar-claude) made by [Janelle Tan](https://github.com/nokzon). Command bar, Stats page and Claude app usage added by [@SyedAliAsghar-512](https://github.com/SyedAliAsghar-512). Playing with the mascot, emoji eyes and winter mode added in this fork by [@stsak19](https://github.com/stsak19). Released under the [MIT License](LICENSE).
+By [@stsak19](https://github.com/stsak19), based on [Touchbar Claude](https://github.com/nokzon/touchbar-claude) by [Janelle Tan](https://github.com/nokzon). Released under the [MIT License](LICENSE).
 
 If you share or build on this, please keep the copyright notice and link back to both.
