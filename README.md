@@ -41,15 +41,31 @@ When you type into the app running Claude, his eyes grow into big Apple-style em
 
 On the right of the Status page sits a little pixel coder: black messy hair, black hoodie, white sneakers and a brown backpack hanging on his chair. When the bar shows up he reaches into the backpack, pulls out a laptop, sets it on his lap and opens it. The screen lights up his face, and he starts coding, with little coloured lines of code flying off the screen.
 
-He types along whenever you type to Claude (faster, the same key timing the emoji eyes use), and in short bursts of his own the rest of the time. In winter the Christmas tree stands just to his left.
+He types along whenever you type to Claude (faster, the same key timing the emoji eyes use), and in short bursts of his own the rest of the time. A soft warm light behind him keeps him apart from the rest of the bar, and in winter the Christmas tree stands in the corner to his right.
 
 <img width="540" alt="The pixel coder on the right takes a laptop out of his backpack, opens it and types while Claude builds" src="docs/images/me-coding.gif" />
+
+He's yours to play with too, whatever Claude is doing:
+
+- **Tap** him and he reacts: a wave, a stretch, a sip of coffee, a little celebration or a bug, picked at random.
+- **Tap three or more times quickly** and he rage-types.
+- **Slide your finger over him** (give him a shake) and he gets up out of his chair, has a big stretch and sits back down.
+
+| | |
+|---|---|
+| **Wave** | <img width="540" alt="The coder waves with a big smile" src="docs/images/me-wave.gif" /> |
+| **Stretch** | <img width="540" alt="The coder stretches both arms up with a yawn" src="docs/images/me-stretch.gif" /> |
+| **Coffee** | <img width="540" alt="The coder sips from a steaming white mug" src="docs/images/me-coffee.gif" /> |
+| **Win** | <img width="540" alt="The coder throws his fists up, bouncing, with little yellow bursts" src="docs/images/me-win.gif" /> |
+| **Bug!** | <img width="540" alt="The coder squeezes his eyes shut with red sparks as a red bug crawls up his laptop screen" src="docs/images/me-bug.gif" /> |
+| **Rage typing** | <img width="540" alt="The coder types furiously, code flying everywhere and steam puffing from his ears" src="docs/images/me-rage.gif" /> |
+| **Stand up** | <img width="540" alt="The coder gets up from his chair, stretches with a yawn and sits back down" src="docs/images/me-standup.gif" /> |
 
 #### Winter mode
 
 Every year from **1 December to 19 January**, white pixel snow falls across the bar onto an uneven snowbank, and a little pixel Christmas tree with twinkling baubles stands on the right.
 
-<img width="1085" alt="Winter mode on a real Touch Bar: pixel snow falling over the working mascot, a snowbank along the bottom and a Christmas tree on the right" src="docs/images/touchbar-winter.png" />
+<img width="1085" alt="Winter mode on a real Touch Bar: pixel snow falling over the working mascot, a snowbank along the bottom, the coder at his laptop and a Christmas tree in the corner" src="docs/images/touchbar-winter.png" />
 
 To force it on or off:
 

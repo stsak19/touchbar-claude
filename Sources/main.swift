@@ -410,7 +410,7 @@ final class MascotView: NSView {
         self.compact = compact
         super.init(frame: NSRect(x: 0, y: 0, width: compact ? 46 : MascotView.fullWidth, height: 30))
         wantsLayer = true
-        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped))
+        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.allowedTouchTypes = .direct
         addGestureRecognizer(tap)
         let hold = NSPressGestureRecognizer(target: self, action: #selector(held(_:)))
@@ -444,8 +444,14 @@ final class MascotView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: compact ? 46 : Self.fullWidth, height: 30) }
 
-    @objc private func tapped() {
+    @objc private func tapped(_ g: NSClickGestureRecognizer) {
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
+        // The coder on the right has his own reactions, whatever Claude is doing.
+        if !compact, !showingDetails, Me.hit(g.location(in: self), bounds: bounds) {
+            Me.tap()
+            lastActive = CACurrentMediaTime()
+            return
+        }
         guard canPlay else { onTap?(); return }       // Claude is busy: straight to the session, as before
         // Count taps until there's a short gap, then decide: 1 = play, 2 = onTap, 3+ = dizzy.
         tapCount += 1
@@ -476,12 +482,16 @@ final class MascotView: NSView {
     private var followWalk: CGFloat = 0
     private var followRun: CGFloat = 0       // 0 walking ... 1 full sprint
     private var followPhase: Double = 0      // stride phase, quicker steps while running
+    private var panOnMe = false              // this slide started on the coder, not the bar
 
     /// Slide a finger along the bar and he walks after it; lift it and he walks back to his spot.
     @objc private func panned(_ g: NSPanGestureRecognizer) {
         switch g.state {
         case .began, .changed:
             swallowTap = true                         // the finger-up that ends the slide isn't a tap
+            // Shaking the coder on the right gets him up for a stretch (the mascot stays put).
+            if g.state == .began { panOnMe = !compact && Me.hit(g.location(in: self), bounds: bounds) }
+            if panOnMe { Me.shake(); lastActive = CACurrentMediaTime(); return }
             guard canPlay, !compact, let sc = lastScene else { return }
             followTarget = Renderer.mascotX(atViewX: g.location(in: self).x, bounds: bounds, scene: sc)
             if play?.kind != .follow {

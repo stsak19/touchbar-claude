@@ -691,7 +691,7 @@ enum Renderer {
             if alpha > 0.01 {
                 c.saveGState()
                 c.setAlpha(alpha)
-                drawText(scene, x: tx, maxX: bounds.maxX - Me.room - (isWinter ? treeRoom : 6), bounds: bounds)
+                drawText(scene, x: tx, maxX: Me.right(bounds) - Me.room - 2, bounds: bounds)
                 c.restoreGState()
             }
         }
@@ -756,7 +756,7 @@ enum Renderer {
     private static func drawTree(_ c: CGContext, bounds: CGRect, t: Double) {
         let px: CGFloat = 1
         let cols = CGFloat(treeGlyph[0].count)
-        let x0 = (bounds.maxX - Me.room - treeRoom / 2 - cols * px / 2).rounded()   // just left of me
+        let x0 = (bounds.maxX - treeRoom / 2 - cols * px / 2).rounded()            // in the corner, right of me
         let y0 = bounds.maxY - CGFloat(treeGlyph.count) * px - 0.5   // trunk sinks into the snow
         let mid = Int(cols) / 2
         var bulb = 0
@@ -810,7 +810,7 @@ enum Renderer {
         func height(_ x: CGFloat) -> CGFloat {
             let u = Double(x)
             var h = 3.0 + 1.2 * sin(u * 0.043 + 1.3) + 0.8 * sin(u * 0.117 + 0.4) + 0.5 * sin(u * 0.29 + 2.1)
-            h += 4.0 * exp(-pow((u - Double(w) + Double(Me.room + treeRoom / 2) + 6) / 40, 2))   // a deep drift round the tree
+            h += 4.0 * exp(-pow((u - Double(w) + Double(treeRoom) / 2 + 6) / 40, 2))   // a deep drift round the tree
             h += 2.5 * exp(-pow((u - 10) / 26, 2))                       // a smaller one at the left edge
             h += 1.2 * exp(-pow((u - Double(w) * 0.5) / 60, 2))
             return light ? 1 : max(1, CGFloat(h))
