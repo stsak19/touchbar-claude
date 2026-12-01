@@ -6,13 +6,41 @@ Works with Claude Code in **Terminal** and in the **Claude desktop app**.
 
 <img width="1085" alt="Touchbar Claude+ on a real Touch Bar: the mascot at work, with the Status, / and Stats buttons on the right" src="docs/images/touchbar-status.png" />
 
-> Built on [Touchbar Claude](https://github.com/nokzon/touchbar-claude) by [Janelle Tan](https://github.com/nokzon) (MIT). The mascot, its animations and the session tracking are hers; this version adds the command bar, the stats page and usage in the Claude app.
-
-**Website:** https://syedaliasghar-512.github.io/touchbar-claude/
+> Built on [Touchbar Claude](https://github.com/nokzon/touchbar-claude) by [Janelle Tan](https://github.com/nokzon) (MIT). The mascot, its animations and the session tracking are hers; [@SyedAliAsghar-512](https://github.com/SyedAliAsghar-512/touchbar-claude) added the command bar, the stats page and usage in the Claude app. This fork adds playing with the mascot, emoji eyes while you type and a winter mode.
 
 <br>
 
-## What's new in this version ✦
+## New in this fork ❄
+
+#### Play with him
+
+While Claude is idle or done, the mascot on the Status page is yours to play with:
+
+- **Tap** him and he reacts: a wave, a jump, a spin, a little heart or a giggle, picked at random.
+- **Tap three or more times quickly** and he gets dizzy.
+- **Leave him alone** for a while and he naps. Tap to wake him up.
+- **Slide your finger** along the bar and he walks after it. Swipe fast and he breaks into a sprint, with speed lines, dust and little lightning bolts crackling off his feet. Lift your finger and he walks back to his spot.
+- **Double tap** to jump to your Claude session (while Claude is busy, a single tap does that).
+
+#### Emoji eyes while you type 👀
+
+When you type into the app running Claude, his eyes grow into big Apple-style emoji eyes that glance left and right, and shrink back a moment after you stop. Only the timing of key presses is used, never which keys. It needs the **Accessibility** permission (the same one slash commands use).
+
+#### Winter mode
+
+Every year from **1 December to 19 January**, white pixel snow falls across the bar onto an uneven snowbank, and a little pixel Christmas tree with twinkling baubles stands on the right. To force it on or off:
+
+```bash
+defaults write com.touchbarclaude.app winter -bool YES   # always on
+defaults write com.touchbarclaude.app winter -bool NO    # always off
+defaults delete com.touchbarclaude.app winter            # back to the dates
+```
+
+Then quit and reopen Touchbar Claude.
+
+<br>
+
+## Pages ✦
 
 Three buttons on the right of the bar switch pages:
 
@@ -74,7 +102,7 @@ When Claude needs you, the bar jumps back to the Status page, whichever page you
 
 ## Tap and hold (｡- .•)
 
-- **Tap** the mascot to jump back to your Claude session.
+- **Tap** the mascot to jump back to your Claude session (while Claude is idle or done, a tap plays with him and a **double tap** jumps there).
 - **Hold** the mascot to see details about the session.
 
 | Detail | Claude app | Terminal |
@@ -96,7 +124,7 @@ Usage limits only exist for Claude subscriptions, not API keys.
 You need a MacBook Pro with a Touch Bar and Xcode (or the Xcode Command Line Tools: `xcode-select --install`).
 
 ```bash
-git clone https://github.com/SyedAliAsghar-512/touchbar-claude.git
+git clone https://github.com/stsak19/touchbar-claude.git
 ```
 
 ```bash
@@ -181,6 +209,6 @@ This removes the hooks, the status line, the login item and the app's files in `
 
 ## License
 
-Original [Touchbar Claude](https://github.com/nokzon/touchbar-claude) made by [Janelle Tan](https://github.com/nokzon). Command bar, Stats page and Claude app usage added by [@SyedAliAsghar-512](https://github.com/SyedAliAsghar-512). Released under the [MIT License](LICENSE).
+Original [Touchbar Claude](https://github.com/nokzon/touchbar-claude) made by [Janelle Tan](https://github.com/nokzon). Command bar, Stats page and Claude app usage added by [@SyedAliAsghar-512](https://github.com/SyedAliAsghar-512). Playing with the mascot, emoji eyes and winter mode added in this fork by [@stsak19](https://github.com/stsak19). Released under the [MIT License](LICENSE).
 
 If you share or build on this, please keep the copyright notice and link back to both.
